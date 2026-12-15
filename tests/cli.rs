@@ -654,6 +654,111 @@ async fn a_query_prints_a_table_or_the_json() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn field_and_out_take_one_member_as_it_is_and_keep_it_where_only_its_owner_reads() {
+    let rig = Rig::new().await;
+    rig.signed_in();
+    rig.catalogues().await;
+    let script = "#!/bin/sh\necho secret-setup\n";
+    Mock::given(method("POST"))
+        .and(path(rig.tenant("commands")))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "e1", "correlationId": "c1",
+            "answer": {"node": "n1", "setup_script": script, "needs": [{"disk_gib": 125}]}
+        })))
+        .mount(&rig.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path(rig.tenant("queries/get-total")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"total": 42, "things": [{"id": "t-1"}]})))
+        .mount(&rig.server)
+        .await;
+    let send = |extra: &[&str]| {
+        let mut args = vec!["send", NAME, "submit-order", "--yes"];
+        args.extend_from_slice(extra);
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let run = |args: Vec<String>| {
+        let rig = &rig;
+        async move { rig.run(&args.iter().map(String::as_str).collect::<Vec<_>>()).await }
+    };
+
+    let out = run(send(&["--field", "answer.setup_script"])).await.success();
+    assert_eq!(
+        out.get_output().stdout,
+        script.as_bytes(),
+        "a string as it is, nothing added"
+    );
+    let out = run(send(&["--json", "--field", "answer.needs"])).await.success();
+    assert_eq!(
+        out.get_output().stdout,
+        br#"[{"disk_gib":125}]"#,
+        "anything else as JSON"
+    );
+    let out = rig
+        .run(&["query", NAME, "get-total", "--field", "things.0.id"])
+        .await
+        .success();
+    assert_eq!(out.get_output().stdout, b"t-1");
+    let out = rig
+        .run(&["query", NAME, "get-total", "--field", "total"])
+        .await
+        .success();
+    assert_eq!(out.get_output().stdout, b"42");
+
+    let file = rig.home.path().join("setup.sh");
+    let file_arg = file.to_str().unwrap().to_owned();
+    let out = run(send(&["--field", "answer.setup_script", "--out", &file_arg]))
+        .await
+        .success()
+        .stderr(predicate::str::contains("Wrote"));
+    assert!(out.get_output().stdout.is_empty(), "nothing on stdout with --out");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), script);
+    file_mode_is_private(&file);
+
+    let sent = rig.requests("POST", &rig.tenant("commands")).await.len();
+    run(send(&["--field", "answer.setup_script", "--out", &file_arg]))
+        .await
+        .code(2)
+        .stderr(predicate::str::contains("that file is there"));
+    assert_eq!(
+        rig.requests("POST", &rig.tenant("commands")).await.len(),
+        sent,
+        "an --out that is there is refused before anything is sent"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        script,
+        "and the file is left as it was"
+    );
+
+    let out = run(send(&["--field", "answer.script"]))
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("answer has no script"))
+        .stderr(predicate::str::contains("setup_script"));
+    let said = String::from_utf8_lossy(&out.get_output().stderr).to_string()
+        + &String::from_utf8_lossy(&out.get_output().stdout);
+    assert!(
+        !said.contains("secret-setup"),
+        "a missing member names members, never values"
+    );
+
+    let kept = rig.home.path().join("answer.json");
+    let kept_arg = kept.to_str().unwrap().to_owned();
+    let out = run(send(&["--field", "answer.script", "--out", &kept_arg]))
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("The whole answer is in"));
+    assert!(out.get_output().stdout.is_empty());
+    let whole: Value = serde_json::from_str(&std::fs::read_to_string(&kept).unwrap()).unwrap();
+    assert_eq!(
+        whole["answer"]["setup_script"], script,
+        "an answer given once is not lost"
+    );
+    file_mode_is_private(&kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn send_builds_the_envelope_as_best_mcp_does_and_honours_impact() {
     let rig = Rig::new().await;
     rig.signed_in();

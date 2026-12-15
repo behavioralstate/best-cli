@@ -2,8 +2,9 @@
 //! spinner: the output is the same whether or not it is a terminal.
 
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -151,6 +152,106 @@ pub fn confirm(question: &str, yes: bool) -> Result<()> {
     } else {
         bail!(NotConfirmed("not sent".into()))
     }
+}
+
+/// Refuses an `--out` that names a file already there, before anything is read or sent.
+pub fn check_out(out: Option<&Path>) -> Result<()> {
+    if let Some(path) = out {
+        if path.symlink_metadata().is_ok() {
+            bail!(Usage(format!(
+                "--out {}: that file is there; name a new one",
+                path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// What `--field` and `--out` ask of an answer: one member of it, or all of it as JSON, on stdout or in a new
+/// file only its owner reads. A path the answer does not have names the members that are there, never their
+/// values; with `--out`, the whole answer is kept in that file first, so an answer given once is not lost.
+pub fn take(answer: &Value, field: Option<&str>, out: Option<&Path>) -> Result<()> {
+    let whole = || -> Result<Vec<u8>> {
+        let mut bytes = serde_json::to_vec_pretty(answer)?;
+        bytes.push(b'\n');
+        Ok(bytes)
+    };
+    let bytes = match field {
+        None => whole()?,
+        Some(path) => match member(answer, path) {
+            Ok(Value::String(text)) => text.clone().into_bytes(),
+            Ok(other) => serde_json::to_vec(other)?,
+            Err(missing) => {
+                if let Some(file) = out {
+                    write_new(file, &whole()?)?;
+                    bail!("{missing}. The whole answer is in {}.", file.display());
+                }
+                bail!("{missing}.");
+            }
+        },
+    };
+    match out {
+        Some(file) => {
+            write_new(file, &bytes)?;
+            say!("Wrote {} bytes to {}.", bytes.len(), file.display());
+        }
+        None => {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(&bytes)?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+fn member<'a>(answer: &'a Value, path: &str) -> std::result::Result<&'a Value, String> {
+    let mut here = answer;
+    let mut walked = String::new();
+    for step in path.split('.') {
+        let next = match here {
+            Value::Object(members) => members.get(step),
+            Value::Array(items) => step.parse::<usize>().ok().and_then(|i| items.get(i)),
+            _ => None,
+        };
+        let Some(next) = next else {
+            let at = if walked.is_empty() {
+                "the answer".to_owned()
+            } else {
+                walked
+            };
+            let there = match here {
+                Value::Object(members) if members.is_empty() => "it has no members".to_owned(),
+                Value::Object(members) => format!(
+                    "its members are {}",
+                    members.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+                ),
+                Value::Array(items) => format!("it is a list of {}", items.len()),
+                _ => "it is not an object or a list".to_owned(),
+            };
+            return Err(format!("--field {path}: {at} has no {step}; {there}"));
+        };
+        if !walked.is_empty() {
+            walked.push('.');
+        }
+        walked.push_str(step);
+        here = next;
+    }
+    Ok(here)
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(path)
+        .with_context(|| format!("--out {}", path.display()))?;
+    file.write_all(bytes)?;
+    Ok(())
 }
 
 /// The person (or the lack of one) did not confirm. Exits with its own code.

@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use url::Url;
 
 use crate::catalogue::{self, Entry as CatalogueEntry, Kind};
-use crate::cli::{Cli, Command, EventsArgs, Kind as SchemaKind, LoginArgs, SendArgs, WatchArgs};
+use crate::cli::{Cli, Command, EventsArgs, Kind as SchemaKind, LoginArgs, SendArgs, Take, WatchArgs};
 use crate::credentials::{self, Auth, Entry, Store};
 use crate::http::{join, Http};
 use crate::manifest::{self, Manifest};
@@ -75,7 +75,12 @@ pub async fn run(cli: Cli) -> Result<()> {
             schema: wanted,
             kind,
         } => schema(&ctx, &name, &wanted, kind).await,
-        Command::Query { name, schema, params } => query(&ctx, &name, &schema, &params).await,
+        Command::Query {
+            name,
+            schema,
+            params,
+            take,
+        } => query(&ctx, &name, &schema, &params, &take).await,
         Command::Send(args) => send(&ctx, args).await,
         Command::Events(args) => events(&ctx, args).await,
         Command::Watch(args) => watch(&ctx, args).await,
@@ -553,7 +558,8 @@ async fn catalogue_schema_url(ctx: &Ctx, c: &Connection, wanted: &str, kind: Kin
 
 // ── queries ──────────────────────────────────────────────────────────────────
 
-async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String]) -> Result<()> {
+async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String], take: &Take) -> Result<()> {
+    output::check_out(take.out.as_deref())?;
     let c = connection(ctx, name).await?;
     let pairs = params
         .iter()
@@ -571,7 +577,9 @@ async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String]) -> Result
             .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     }
     let answer = ctx.http.get_json(&url, &c.auth).await?;
-    if ctx.json {
+    if take.field.is_some() || take.out.is_some() {
+        output::take(&answer, take.field.as_deref(), take.out.as_deref())
+    } else if ctx.json {
         output::json(&answer)
     } else {
         output::answer(&answer)
@@ -581,6 +589,7 @@ async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String]) -> Result
 // ── commands ─────────────────────────────────────────────────────────────────
 
 async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
+    output::check_out(args.take.out.as_deref())?;
     let c = connection(ctx, &args.name).await?;
     let data = payload(&args)?;
     let entries = catalogue::fetch(&ctx.http, &c.endpoint, &c.auth, Kind::Commands).await?;
@@ -638,6 +647,9 @@ async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
     }
 
     let accepted = ctx.http.post_command(&url, &c.auth, &envelope).await?;
+    if args.take.field.is_some() || args.take.out.is_some() {
+        return output::take(&accepted, args.take.field.as_deref(), args.take.out.as_deref());
+    }
     if ctx.json {
         return output::json(&accepted);
     }

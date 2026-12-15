@@ -97,6 +97,8 @@ pub enum Command {
         /// A parameter: `name=value`. Repeatable.
         #[arg(long = "param", short = 'p', value_name = "NAME=VALUE")]
         params: Vec<String>,
+        #[command(flatten)]
+        take: Take,
     },
 
     /// Send a command: the envelope is built from the catalogue, the payload is yours.
@@ -186,6 +188,23 @@ pub struct SendArgs {
     /// Print the envelope that would be posted, and post nothing.
     #[arg(long)]
     pub dry_run: bool,
+
+    #[command(flatten)]
+    pub take: Take,
+}
+
+/// One member of the answer, and where it goes.
+#[derive(Debug, Clone, Default, Args)]
+pub struct Take {
+    /// Print only this member of the answer, by its dotted path (`answer.setup_script`, `things.0.id`): a string as
+    /// it is, with no quotes and no newline added; anything else as JSON. With or without --json.
+    #[arg(long, value_name = "PATH")]
+    pub field: Option<String>,
+
+    /// Write what would go to stdout to this new file instead, readable by you alone. An existing file is not
+    /// overwritten: the command is refused before anything is sent.
+    #[arg(long, value_name = "FILE")]
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
