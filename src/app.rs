@@ -577,15 +577,7 @@ async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String], take: &Ta
             .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     }
     let out = output::open_out(take.out.as_deref())?;
-    let answer = match ctx.http.get_json(&url, &c.auth).await {
-        Ok(answer) => answer,
-        Err(e) => {
-            if let Some(file) = out {
-                file.discard();
-            }
-            return Err(e.into());
-        }
-    };
+    let answer = ctx.http.get_json(&url, &c.auth).await?;
     if take.field.is_some() || take.out.is_some() {
         output::take(&answer, take.field.as_deref(), out)
     } else if ctx.json {
@@ -648,6 +640,7 @@ async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
         return Ok(());
     }
 
+    let out = output::open_out(args.take.out.as_deref())?;
     if let Some(impact) = &entry.impact {
         say!(
             "{} is a high-impact command ({}; confirmation {}).",
@@ -661,20 +654,14 @@ async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
         output::confirm(&format!("Send {kind} to {} ({})?", c.service, c.name), args.yes)?;
     }
 
-    let out = output::open_out(args.take.out.as_deref())?;
-    let accepted = match ctx.http.post_command(&url, &c.auth, &envelope).await {
-        Ok(accepted) => accepted,
-        Err(e) => {
-            if let Some(file) = out {
-                file.discard();
-            }
-            return Err(e.into());
-        }
-    };
+    let accepted = ctx.http.post_command(&url, &c.auth, &envelope).await?;
+    let id = accepted["id"].as_str().unwrap_or("");
+    let correlation = accepted["correlationId"]
+        .as_str()
+        .or(args.correlation_id.as_deref())
+        .unwrap_or(id);
     if taking {
         if !ctx.json {
-            let id = accepted["id"].as_str().unwrap_or("");
-            let correlation = accepted["correlationId"].as_str().unwrap_or(id);
             say!("Accepted {kind}: id {id}, correlation {correlation}.");
         }
         return output::take(&accepted, args.take.field.as_deref(), out);
@@ -682,11 +669,6 @@ async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
     if ctx.json {
         return output::json(&accepted);
     }
-    let id = accepted["id"].as_str().unwrap_or("");
-    let correlation = accepted["correlationId"]
-        .as_str()
-        .or(args.correlation_id.as_deref())
-        .unwrap_or(id);
     say!("Accepted {kind}: id {id}, correlation {correlation}.");
     say!(
         "Follow it with `best events {} --correlation-id {correlation} --follow`.",

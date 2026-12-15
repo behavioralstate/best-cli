@@ -176,10 +176,12 @@ pub fn check_take(field: Option<&str>, out: Option<&Path>) -> Result<()> {
 }
 
 /// The file `--out` names, made new before the request that answers into it, so a file that cannot be made
-/// refuses the command before anything is sent, and an answer given once always has somewhere to go.
+/// refuses the command before anything is sent, and an answer given once always has somewhere to go. Dropped
+/// unwritten (a declined confirmation, a failed request, any early return), it is removed again.
 pub struct OutFile {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     path: PathBuf,
+    written: bool,
 }
 
 /// Makes `--out`'s file, new and, on Unix, readable by its owner alone (0600); on Windows it takes its folder's
@@ -197,24 +199,29 @@ pub fn open_out(out: Option<&Path>) -> Result<Option<OutFile>> {
         .open(path)
         .map_err(|e| Usage(format!("--out {}: {e}; nothing was sent", path.display())))?;
     Ok(Some(OutFile {
-        file,
+        file: Some(file),
         path: path.to_owned(),
+        written: false,
     }))
 }
 
 impl OutFile {
-    /// Removes the file when the request failed and nothing will be written to it.
-    pub fn discard(self) {
-        drop(self.file);
-        let _ = std::fs::remove_file(&self.path);
-    }
-
     fn write(mut self, bytes: &[u8]) -> Result<PathBuf> {
-        self.file
-            .write_all(bytes)
-            .and_then(|()| self.file.flush())
+        let mut file = self.file.take().expect("an --out file is written once");
+        self.written = true;
+        file.write_all(bytes)
+            .and_then(|()| file.flush())
             .with_context(|| format!("writing --out {}", self.path.display()))?;
-        Ok(self.path)
+        Ok(self.path.clone())
+    }
+}
+
+impl Drop for OutFile {
+    fn drop(&mut self) {
+        if !self.written {
+            self.file.take();
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

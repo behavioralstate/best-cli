@@ -800,6 +800,25 @@ async fn field_and_out_take_one_member_as_it_is_and_keep_it_where_only_its_owner
     let whole: Value = serde_json::from_str(&std::fs::read_to_string(&listed).unwrap()).unwrap();
     assert_eq!(whole["total"], 42, "--out alone keeps the whole answer as JSON");
 
+    let declined = rig.home.path().join("declined.sh");
+    rig.run(&[
+        "send",
+        NAME,
+        "submit-order",
+        "--field",
+        "answer.setup_script",
+        "--out",
+        declined.to_str().unwrap(),
+    ])
+    .await
+    .code(4);
+    assert!(!declined.exists(), "a confirmation not given leaves no file");
+    rig.run(&["send", NAME, "submit-order", "--out", nowhere.to_str().unwrap()])
+        .await
+        .code(2)
+        .stderr(predicate::str::contains("nothing was sent"))
+        .stderr(predicate::str::contains("high-impact").not());
+
     let failed = rig.home.path().join("failed.json");
     Mock::given(method("GET"))
         .and(path(rig.tenant("queries/list-things")))
