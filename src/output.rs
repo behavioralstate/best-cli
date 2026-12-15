@@ -2,7 +2,7 @@
 //! spinner: the output is the same whether or not it is a terminal.
 
 use std::io::{IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -154,8 +154,16 @@ pub fn confirm(question: &str, yes: bool) -> Result<()> {
     }
 }
 
-/// Refuses an `--out` that names a file already there, before anything is read or sent.
-pub fn check_out(out: Option<&Path>) -> Result<()> {
+/// Refuses what `--field` and `--out` cannot do, before anything is read or sent: an empty step in the path, or
+/// an `--out` that names a file already there.
+pub fn check_take(field: Option<&str>, out: Option<&Path>) -> Result<()> {
+    if let Some(path) = field {
+        if path.split('.').any(str::is_empty) {
+            bail!(Usage(format!(
+                "--field '{path}': a path is member names or list positions joined by dots, none of them empty"
+            )));
+        }
+    }
     if let Some(path) = out {
         if path.symlink_metadata().is_ok() {
             bail!(Usage(format!(
@@ -167,10 +175,53 @@ pub fn check_out(out: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-/// What `--field` and `--out` ask of an answer: one member of it, or all of it as JSON, on stdout or in a new
-/// file only its owner reads. A path the answer does not have names the members that are there, never their
-/// values; with `--out`, the whole answer is kept in that file first, so an answer given once is not lost.
-pub fn take(answer: &Value, field: Option<&str>, out: Option<&Path>) -> Result<()> {
+/// The file `--out` names, made new before the request that answers into it, so a file that cannot be made
+/// refuses the command before anything is sent, and an answer given once always has somewhere to go.
+pub struct OutFile {
+    file: std::fs::File,
+    path: PathBuf,
+}
+
+/// Makes `--out`'s file, new and, on Unix, readable by its owner alone (0600); on Windows it takes its folder's
+/// permissions.
+pub fn open_out(out: Option<&Path>) -> Result<Option<OutFile>> {
+    let Some(path) = out else { return Ok(None) };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(path)
+        .map_err(|e| Usage(format!("--out {}: {e}; nothing was sent", path.display())))?;
+    Ok(Some(OutFile {
+        file,
+        path: path.to_owned(),
+    }))
+}
+
+impl OutFile {
+    /// Removes the file when the request failed and nothing will be written to it.
+    pub fn discard(self) {
+        drop(self.file);
+        let _ = std::fs::remove_file(&self.path);
+    }
+
+    fn write(mut self, bytes: &[u8]) -> Result<PathBuf> {
+        self.file
+            .write_all(bytes)
+            .and_then(|()| self.file.flush())
+            .with_context(|| format!("writing --out {}", self.path.display()))?;
+        Ok(self.path)
+    }
+}
+
+/// What `--field` and `--out` ask of an answer: one member of it, or all of it as JSON, on stdout or in the file
+/// `--out` made. A path the answer does not have names the members that are there, never their values; with
+/// `--out`, the whole answer is kept in that file, so an answer given once is not lost.
+pub fn take(answer: &Value, field: Option<&str>, out: Option<OutFile>) -> Result<()> {
     let whole = || -> Result<Vec<u8>> {
         let mut bytes = serde_json::to_vec_pretty(answer)?;
         bytes.push(b'\n');
@@ -183,8 +234,8 @@ pub fn take(answer: &Value, field: Option<&str>, out: Option<&Path>) -> Result<(
             Ok(other) => serde_json::to_vec(other)?,
             Err(missing) => {
                 if let Some(file) = out {
-                    write_new(file, &whole()?)?;
-                    bail!("{missing}. The whole answer is in {}.", file.display());
+                    let kept = file.write(&whole()?)?;
+                    bail!("{missing}. The whole answer is in {}.", kept.display());
                 }
                 bail!("{missing}.");
             }
@@ -192,8 +243,8 @@ pub fn take(answer: &Value, field: Option<&str>, out: Option<&Path>) -> Result<(
     };
     match out {
         Some(file) => {
-            write_new(file, &bytes)?;
-            say!("Wrote {} bytes to {}.", bytes.len(), file.display());
+            let written = file.write(&bytes)?;
+            say!("Wrote {} bytes to {}.", bytes.len(), written.display());
         }
         None => {
             let mut stdout = std::io::stdout().lock();
@@ -210,7 +261,9 @@ fn member<'a>(answer: &'a Value, path: &str) -> std::result::Result<&'a Value, S
     for step in path.split('.') {
         let next = match here {
             Value::Object(members) => members.get(step),
-            Value::Array(items) => step.parse::<usize>().ok().and_then(|i| items.get(i)),
+            Value::Array(items) if step.bytes().all(|b| b.is_ascii_digit()) => {
+                step.parse::<usize>().ok().and_then(|i| items.get(i))
+            }
             _ => None,
         };
         let Some(next) = next else {
@@ -237,21 +290,6 @@ fn member<'a>(answer: &'a Value, path: &str) -> std::result::Result<&'a Value, S
         here = next;
     }
     Ok(here)
-}
-
-fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("--out {}", path.display()))?;
-    file.write_all(bytes)?;
-    Ok(())
 }
 
 /// The person (or the lack of one) did not confirm. Exits with its own code.

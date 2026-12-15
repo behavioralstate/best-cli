@@ -114,7 +114,9 @@ sends nothing; `--file payload.json` and `--data -` (stdin) carry the payload; `
 process.
 
 When a script needs one member of the answer, such as a setup script a service gives once, `--field` takes it by its
-dotted path and `--out` writes it to a new file only you can read, so nothing parses the JSON and nothing prints it:
+dotted path and `--out` writes it to a new file, so nothing parses the JSON and nothing prints it. On Linux and macOS
+that file is readable by you alone (0600); on Windows it takes its folder's permissions, so name one in a folder of
+your own:
 
 ```bash
 best send lab-door issue-setup --yes --field answer.setup_script --out setup.sh
@@ -124,10 +126,12 @@ best send lab-door issue-setup --yes --field answer.setup_script --out setup.sh
 Wrote 1215 bytes to setup.sh.
 ```
 
-A string is written as it is, with no quotes and no newline added; anything else as JSON. Both work on `best query`
-too, with or without `--json`. An `--out` that names a file already there is refused before anything is sent. A path
-the answer does not have fails naming the members that are there, never their values; with `--out` the whole answer is
-kept in that file, so an answer given once is not lost.
+A string is written as it is, with no quotes and no newline added; anything else as JSON; `--out` alone writes the
+whole answer as JSON. Both work on `best query` too, with or without `--json`, and not with `--dry-run`, which has no
+answer. The file is made before the request: one that is there already, or that cannot be made, refuses the command
+before anything is sent, and a request that fails leaves no file. A path the answer does not have fails naming the
+members that are there, never their values; with `--out` the whole answer is kept in that file, so an answer given
+once is not lost.
 
 **5. When something goes wrong,** the answer is the service's own: a BEST refusal prints its code, message and
 details (a 400 names the field and the fix); the sign-in endpoints' errors likewise. `--json` on any command prints the

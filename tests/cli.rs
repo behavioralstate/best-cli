@@ -756,6 +756,60 @@ async fn field_and_out_take_one_member_as_it_is_and_keep_it_where_only_its_owner
         "an answer given once is not lost"
     );
     file_mode_is_private(&kept);
+
+    let sent = rig.requests("POST", &rig.tenant("commands")).await.len();
+    let nowhere = rig.home.path().join("no-such-folder").join("setup.sh");
+    run(send(&[
+        "--field",
+        "answer.setup_script",
+        "--out",
+        nowhere.to_str().unwrap(),
+    ]))
+    .await
+    .code(2)
+    .stderr(predicate::str::contains("nothing was sent"));
+    run(send(&["--dry-run", "--field", "answer.setup_script"]))
+        .await
+        .code(2)
+        .stderr(predicate::str::contains("--dry-run sends nothing"));
+    run(send(&["--field", "answer..setup_script"]))
+        .await
+        .code(2)
+        .stderr(predicate::str::contains("none of them empty"));
+    assert_eq!(
+        rig.requests("POST", &rig.tenant("commands")).await.len(),
+        sent,
+        "a file that cannot be made, a dry run and an empty step are refused before anything is sent"
+    );
+    rig.run(&["query", NAME, "get-total", "--field", "things.+0"])
+        .await
+        .code(1)
+        .stderr(predicate::str::contains("has no +0"));
+
+    run(send(&["--field", "answer.node"]))
+        .await
+        .success()
+        .stderr(predicate::str::contains("Accepted SubmitOrder: id e1, correlation c1"));
+
+    let listed = rig.home.path().join("total.json");
+    let out = rig
+        .run(&["query", NAME, "get-total", "--out", listed.to_str().unwrap()])
+        .await
+        .success();
+    assert!(out.get_output().stdout.is_empty());
+    let whole: Value = serde_json::from_str(&std::fs::read_to_string(&listed).unwrap()).unwrap();
+    assert_eq!(whole["total"], 42, "--out alone keeps the whole answer as JSON");
+
+    let failed = rig.home.path().join("failed.json");
+    Mock::given(method("GET"))
+        .and(path(rig.tenant("queries/list-things")))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&rig.server)
+        .await;
+    rig.run(&["query", NAME, "list-things", "--out", failed.to_str().unwrap()])
+        .await
+        .failure();
+    assert!(!failed.exists(), "a request that fails leaves no file");
 }
 
 #[tokio::test(flavor = "multi_thread")]

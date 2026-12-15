@@ -559,7 +559,7 @@ async fn catalogue_schema_url(ctx: &Ctx, c: &Connection, wanted: &str, kind: Kin
 // ── queries ──────────────────────────────────────────────────────────────────
 
 async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String], take: &Take) -> Result<()> {
-    output::check_out(take.out.as_deref())?;
+    output::check_take(take.field.as_deref(), take.out.as_deref())?;
     let c = connection(ctx, name).await?;
     let pairs = params
         .iter()
@@ -576,9 +576,18 @@ async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String], take: &Ta
         url.query_pairs_mut()
             .extend_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     }
-    let answer = ctx.http.get_json(&url, &c.auth).await?;
+    let out = output::open_out(take.out.as_deref())?;
+    let answer = match ctx.http.get_json(&url, &c.auth).await {
+        Ok(answer) => answer,
+        Err(e) => {
+            if let Some(file) = out {
+                file.discard();
+            }
+            return Err(e.into());
+        }
+    };
     if take.field.is_some() || take.out.is_some() {
-        output::take(&answer, take.field.as_deref(), take.out.as_deref())
+        output::take(&answer, take.field.as_deref(), out)
     } else if ctx.json {
         output::json(&answer)
     } else {
@@ -589,7 +598,13 @@ async fn query(ctx: &Ctx, name: &str, wanted: &str, params: &[String], take: &Ta
 // ── commands ─────────────────────────────────────────────────────────────────
 
 async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
-    output::check_out(args.take.out.as_deref())?;
+    let taking = args.take.field.is_some() || args.take.out.is_some();
+    if args.dry_run && taking {
+        bail!(Usage(
+            "--dry-run sends nothing, so there is no answer for --field or --out".into()
+        ));
+    }
+    output::check_take(args.take.field.as_deref(), args.take.out.as_deref())?;
     let c = connection(ctx, &args.name).await?;
     let data = payload(&args)?;
     let entries = catalogue::fetch(&ctx.http, &c.endpoint, &c.auth, Kind::Commands).await?;
@@ -646,9 +661,23 @@ async fn send(ctx: &Ctx, args: SendArgs) -> Result<()> {
         output::confirm(&format!("Send {kind} to {} ({})?", c.service, c.name), args.yes)?;
     }
 
-    let accepted = ctx.http.post_command(&url, &c.auth, &envelope).await?;
-    if args.take.field.is_some() || args.take.out.is_some() {
-        return output::take(&accepted, args.take.field.as_deref(), args.take.out.as_deref());
+    let out = output::open_out(args.take.out.as_deref())?;
+    let accepted = match ctx.http.post_command(&url, &c.auth, &envelope).await {
+        Ok(accepted) => accepted,
+        Err(e) => {
+            if let Some(file) = out {
+                file.discard();
+            }
+            return Err(e.into());
+        }
+    };
+    if taking {
+        if !ctx.json {
+            let id = accepted["id"].as_str().unwrap_or("");
+            let correlation = accepted["correlationId"].as_str().unwrap_or(id);
+            say!("Accepted {kind}: id {id}, correlation {correlation}.");
+        }
+        return output::take(&accepted, args.take.field.as_deref(), out);
     }
     if ctx.json {
         return output::json(&accepted);

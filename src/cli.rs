@@ -201,8 +201,9 @@ pub struct Take {
     #[arg(long, value_name = "PATH")]
     pub field: Option<String>,
 
-    /// Write what would go to stdout to this new file instead, readable by you alone. An existing file is not
-    /// overwritten: the command is refused before anything is sent.
+    /// Write the answer as JSON, or with --field that member, to this new file instead of stdout: readable by you
+    /// alone on Unix (0600), with its folder's permissions on Windows. A file that is there, or one that cannot be
+    /// made, refuses the command before anything is sent.
     #[arg(long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 }
